@@ -1,6 +1,6 @@
 """Booking and service use cases with Cache-Aside Redis caching."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -13,6 +13,13 @@ from app.domain.schemas import BookingCreate, BookingRead, ServiceCreate, Servic
 
 SERVICES_CACHE_KEY = "services:active"
 BOOKINGS_CACHE_PREFIX = "bookings:"
+
+
+def _to_naive_utc(value: datetime) -> datetime:
+    """MySQL DATETIME has no time zone: store every time as naive UTC."""
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc)
+    return value.replace(tzinfo=None)
 
 
 def list_services(db: Session, cache: CacheBackend) -> list[dict]:
@@ -37,29 +44,33 @@ def create_service(db: Session, cache: CacheBackend, data: ServiceCreate) -> Ser
 
 
 def _has_slot_conflict(db: Session, service: ServiceModel, start_at) -> bool:
-    """Detect active booking overlap against service duration."""
-    end_at = start_at + timedelta(minutes=service.duration_minutes)
-    existing = db.scalars(
-        select(BookingModel).where(
+    """Detect overlap in SQL so the (service_id, scheduled_at) index is used."""
+    start_at = _to_naive_utc(start_at)
+    duration = timedelta(minutes=service.duration_minutes)
+    clash = db.scalar(
+        select(BookingModel.id)
+        .where(
             BookingModel.service_id == service.id,
             BookingModel.status != "cancelled",
+            BookingModel.scheduled_at > start_at - duration,
+            BookingModel.scheduled_at < start_at + duration,
         )
-    ).all()
-    for booking in existing:
-        b_end = booking.scheduled_at + timedelta(minutes=service.duration_minutes)
-        if booking.scheduled_at < end_at and start_at < b_end:
-            return True
-    return False
+        .limit(1)
+    )
+    return clash is not None
 
 
 def create_booking(db: Session, cache: CacheBackend, data: BookingCreate) -> BookingModel:
     """Create a non-overlapping booking and invalidate booking list cache."""
-    service = db.get(ServiceModel, data.service_id)
+    # Lock the service row so concurrent bookings for it run one at a time
+    service = db.get(ServiceModel, data.service_id, with_for_update=True)
     if service is None or not service.is_active:
         raise NotFoundError(f"Service {data.service_id} not found")
     if _has_slot_conflict(db, service, data.scheduled_at):
         raise SlotConflictError("Requested time slot is already booked")
-    booking = BookingModel(**data.model_dump(), status="pending")
+    fields = data.model_dump()
+    fields["scheduled_at"] = _to_naive_utc(fields["scheduled_at"])
+    booking = BookingModel(**fields, status="pending")
     db.add(booking)
     db.commit()
     db.refresh(booking)
