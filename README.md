@@ -13,7 +13,8 @@ Clean, modular backend boilerplate demonstrating **FastAPI**, **SQLAlchemy 2.0**
 
 1. `GET /services` and `GET /bookings` use **Cache-Aside**: check Redis first, query MySQL on cache miss, and populate TTL keys (`CACHE_TTL_SECONDS`).
 2. `POST /services`, `POST /bookings`, and `PATCH /bookings/{id}/status` write atomically to MySQL and invalidate the affected Redis key prefix.
-3. `POST /bookings` checks overlapping duration windows for active bookings and returns `409 Conflict` to prevent double-booking.
+3. `POST /bookings` locks the service row (`SELECT ... FOR UPDATE`), checks for an overlapping active booking with one indexed SQL range query on `(service_id, scheduled_at)`, and returns `409 Conflict` to prevent double-booking, including under concurrent requests.
+4. Booking times are normalized to naive UTC before they are compared or stored, because MySQL `DATETIME` keeps no time zone.
 
 ## Quick Start (Docker Compose)
 

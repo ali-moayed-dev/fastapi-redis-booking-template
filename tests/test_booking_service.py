@@ -1,11 +1,12 @@
 """Unit tests for cache backend, schemas, and booking service."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import unittest
 
 from pydantic import ValidationError
 
 from app.core.cache import InMemoryCache
+from app.domain.booking_service import _to_naive_utc
 from app.domain.schemas import BookingCreate, ServiceCreate
 
 
@@ -35,6 +36,13 @@ class CacheAndSchemaTests(unittest.TestCase):
 
         with self.assertRaises(ValidationError):
             ServiceCreate(name="X", duration_minutes=0, price_cents=-1)
+
+    def test_times_are_normalized_to_naive_utc(self) -> None:
+        baghdad = timezone(timedelta(hours=3))
+        aware = datetime(2026, 12, 15, 13, 0, tzinfo=baghdad)
+        self.assertEqual(_to_naive_utc(aware), datetime(2026, 12, 15, 10, 0))
+        naive = datetime(2026, 12, 15, 10, 0)
+        self.assertEqual(_to_naive_utc(naive), naive)
 
 
 if __name__ == "__main__":
